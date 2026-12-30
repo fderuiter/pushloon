@@ -1,12 +1,16 @@
 use std::collections::BTreeMap;
 
+use crate::pattern::Filter;
 use serde::Serialize;
 
-/// Event facts provided by the caller. A push represents a branch push.
+/// Event facts provided by the caller.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
     Push {
         branch: Option<String>,
+    },
+    Tag {
+        tag: String,
     },
     PullRequest {
         action: Option<String>,
@@ -19,7 +23,7 @@ pub enum Event {
 impl Event {
     pub fn name(&self) -> &str {
         match self {
-            Self::Push { .. } => "push",
+            Self::Push { .. } | Self::Tag { .. } => "push",
             Self::PullRequest { .. } => "pull_request",
             Self::Other(name) => name,
         }
@@ -31,6 +35,7 @@ impl Event {
 pub enum BranchSource {
     PushBranch,
     PullRequestBase,
+    PushTag,
 }
 
 /// The facts for one hypothetical event, including the supplied comparison.
@@ -42,43 +47,18 @@ pub struct Scenario {
 }
 
 /// Parsed workflow trigger configuration. Job definitions are outside this model.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Workflow {
     pub(crate) events: BTreeMap<String, Trigger>,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub(crate) struct Trigger {
-    pub branches: Filter<String>,
-    pub paths: Filter<PathPattern>,
-    pub custom_activity: bool,
-    pub tags_only: bool,
+    pub branches: Filter,
+    pub tags: Filter,
+    pub paths: Filter,
+    pub activities: Option<Vec<String>>,
     pub unsupported_keys: Vec<String>,
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) enum Filter<T> {
-    #[default]
-    Absent,
-    Include(Vec<T>),
-    Unsupported {
-        key: &'static str,
-        pattern: String,
-    },
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum PathPattern {
-    Literal(String),
-    Directory { pattern: String, prefix: String },
-}
-
-impl PathPattern {
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Literal(pattern) | Self::Directory { pattern, .. } => pattern,
-        }
-    }
 }
 
 pub(crate) fn is_repo_path(path: &str) -> bool {

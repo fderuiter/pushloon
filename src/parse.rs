@@ -4,7 +4,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use serde_saphyr::{DuplicateKeyPolicy, MergeKeyPolicy};
 
-use crate::model::{Event, Filter, PathPattern, Scenario, Trigger, Workflow, is_repo_path};
+use crate::model::{Event, Scenario, Trigger, Workflow, is_repo_path};
+use crate::pattern::Filter;
 
 #[derive(Debug)]
 pub struct ParseError(String);
@@ -22,6 +23,7 @@ impl Error for ParseError {}
 struct ScenarioInput {
     event: String,
     branch: Option<String>,
+    tag: Option<String>,
     action: Option<String>,
     base: Option<String>,
     head: Option<String>,
@@ -40,33 +42,25 @@ pub fn parse_scenario(source: &str) -> Result<Scenario, ParseError> {
             "event must be a lowercase event identifier".into(),
         ));
     }
-    for (field, branch) in [
-        ("branch", &input.branch),
-        ("base", &input.base),
-        ("head", &input.head),
-    ] {
-        if let Some(branch) = branch
-            && (!is_repo_path(branch)
-                || branch.chars().any(char::is_whitespace)
-                || branch.chars().any(char::is_control))
-        {
-            return Err(ParseError(format!("{field} must be a short branch name")));
-        }
+    validate_facts(
+        &[
+            ("branch", input.branch.as_deref()),
+            ("tag", input.tag.as_deref()),
+            ("head", input.head.as_deref()),
+            ("base", input.base.as_deref()),
+        ],
+        input.action.as_deref(),
+    )?;
+    if input.tag.is_some() && (input.event != "push" || input.branch.is_some()) {
+        return Err(ParseError("tag requires a push without branch".into()));
     }
-    if let Some(action) = &input.action
-        && !is_event_name(action)
-    {
-        return Err(ParseError(
-            "action must be a lowercase activity identifier".into(),
-        ));
-    }
-
     let event = match input.event.as_str() {
         "push" if input.action.is_some() || input.base.is_some() || input.head.is_some() => {
             return Err(ParseError(
                 "push uses branch in place of action, base or head".into(),
             ));
         }
+        "push" if let Some(tag) = input.tag => Event::Tag { tag },
         "push" => Event::Push {
             branch: input.branch,
         },
@@ -95,6 +89,42 @@ pub fn parse_scenario(source: &str) -> Result<Scenario, ParseError> {
         event,
         files: input.files,
     })
+}
+
+impl Event {
+    /// Check short ref and activity facts from either input adapter.
+    pub fn validate(&self) -> Result<(), ParseError> {
+        match self {
+            Self::Push { branch } => validate_facts(&[("branch", branch.as_deref())], None),
+            Self::Tag { tag } => validate_facts(&[("tag", Some(tag.as_str()))], None),
+            Self::PullRequest { base, head, action } => validate_facts(
+                &[("base", base.as_deref()), ("head", head.as_deref())],
+                action.as_deref(),
+            ),
+            Self::Other(_) => Ok(()),
+        }
+    }
+}
+
+fn validate_facts(names: &[(&str, Option<&str>)], action: Option<&str>) -> Result<(), ParseError> {
+    for (field, branch) in names {
+        if let Some(branch) = branch
+            && (!is_repo_path(branch)
+                || branch.chars().any(char::is_whitespace)
+                || branch.chars().any(char::is_control))
+        {
+            return Err(ParseError(format!("{field} must be a short ref name")));
+        }
+    }
+    if let Some(action) = action
+        && !is_event_name(action)
+    {
+        return Err(ParseError(
+            "action must be a lowercase activity identifier".into(),
+        ));
+    }
+
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -180,29 +210,29 @@ fn insert_event(
 }
 
 fn parse_trigger(event: &str, mut config: Map<String, Value>) -> Result<Trigger, ParseError> {
-    let branches = take_filter(
-        event,
-        &mut config,
-        "branches",
-        "branches-ignore",
-        |pattern| is_literal(&pattern).then_some(pattern),
-    )?;
-    let paths = take_filter(event, &mut config, "paths", "paths-ignore", path_pattern)?;
-
-    let tags_only = if event == "push" {
-        let tags = take_filter::<()>(event, &mut config, "tags", "tags-ignore", |_| None)?;
-        !matches!(tags, Filter::Absent) && matches!(branches, Filter::Absent)
+    let branches = take_filter(event, &mut config, "branches", "branches-ignore")?;
+    let paths = take_filter(event, &mut config, "paths", "paths-ignore")?;
+    let tags = if event == "push" {
+        take_filter(event, &mut config, "tags", "tags-ignore")?
     } else {
-        false
+        Filter::Absent
     };
-    let custom_activity =
-        event == "pull_request" && take_strings(event, &mut config, "types")?.is_some();
-
+    let activities = if event == "pull_request" {
+        let types = take_strings(event, &mut config, "types")?;
+        if types.iter().flatten().any(|t| !is_event_name(t)) {
+            return Err(ParseError(
+                "invalid pull_request activity identifier".into(),
+            ));
+        }
+        types
+    } else {
+        None
+    };
     Ok(Trigger {
         branches,
         paths,
-        tags_only,
-        custom_activity,
+        tags,
+        activities,
         unsupported_keys: config.into_iter().map(|(key, _)| key).collect(),
     })
 }
@@ -236,60 +266,26 @@ fn take_strings(
         .map(Some)
 }
 
-fn take_filter<T>(
+fn take_filter(
     event: &str,
     config: &mut Map<String, Value>,
     include: &'static str,
     ignore: &'static str,
-    parse_pattern: impl Fn(String) -> Option<T>,
-) -> Result<Filter<T>, ParseError> {
-    let positive = take_strings(event, config, include)?;
-    let negative = take_strings(event, config, ignore)?;
-    match (positive, negative) {
-        (None, None) => Ok(Filter::Absent),
-        (Some(_), Some(_)) => Err(ParseError(format!(
-            "on.{event} cannot combine {include} and {ignore}"
-        ))),
-        (None, Some(patterns)) => Ok(Filter::Unsupported {
-            key: ignore,
-            pattern: patterns
-                .into_iter()
-                .next()
-                .expect("validated non-empty sequence"),
-        }),
-        (Some(patterns), None) => {
-            let mut parsed = Vec::new();
-            for pattern in patterns {
-                match parse_pattern(pattern.clone()) {
-                    Some(pattern) => parsed.push(pattern),
-                    None => {
-                        return Ok(Filter::Unsupported {
-                            key: include,
-                            pattern,
-                        });
-                    }
-                }
-            }
-            Ok(Filter::Include(parsed))
+) -> Result<Filter, ParseError> {
+    let (key, patterns) = match (
+        take_strings(event, config, include)?,
+        take_strings(event, config, ignore)?,
+    ) {
+        (None, None) => return Ok(Filter::Absent),
+        (Some(_), Some(_)) => {
+            return Err(ParseError(format!(
+                "on.{event} cannot combine {include} and {ignore}"
+            )));
         }
-    }
-}
-
-fn is_literal(pattern: &str) -> bool {
-    !pattern.starts_with('!')
-        && !pattern.contains(['*', '?', '+', '[', ']', '\\', '\0'])
-        && !pattern.contains("${{")
-}
-
-fn path_pattern(pattern: String) -> Option<PathPattern> {
-    if let Some(directory) = pattern.strip_suffix("/**") {
-        if is_literal(directory) && is_repo_path(directory) {
-            let prefix = format!("{directory}/");
-            return Some(PathPattern::Directory { prefix, pattern });
-        }
-        return None;
-    }
-    (is_literal(&pattern) && is_repo_path(&pattern)).then_some(PathPattern::Literal(pattern))
+        (Some(p), None) => (include, p),
+        (None, Some(p)) => (ignore, p),
+    };
+    Filter::compile(key, patterns).map_err(|e| ParseError(format!("on.{event}.{key}: {e}")))
 }
 
 #[cfg(test)]
