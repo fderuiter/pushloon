@@ -1,0 +1,6 @@
+{
+  "event": "pull_request",
+  "action": "opened",
+  "base": "main",
+  "head": "feature/checkout"
+}

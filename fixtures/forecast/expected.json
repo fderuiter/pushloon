@@ -1,0 +1,22 @@
+{
+  "docs.json": {
+    "review.yaml": "trigger",
+    "verify.yml": "skip"
+  },
+  "mixed.json": {
+    "review.yaml": "trigger",
+    "verify.yml": "trigger"
+  },
+  "unknown.json": {
+    "review.yaml": "trigger",
+    "verify.yml": "unknown"
+  },
+  "other-base.json": {
+    "review.yaml": "trigger",
+    "verify.yml": "skip"
+  },
+  "push.json": {
+    "review.yaml": "skip",
+    "verify.yml": "trigger"
+  }
+}

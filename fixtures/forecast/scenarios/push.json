@@ -1,0 +1,7 @@
+{
+  "event": "push",
+  "branch": "main",
+  "files": [
+    "docs/setup.md"
+  ]
+}
