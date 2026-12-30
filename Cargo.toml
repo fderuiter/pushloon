@@ -1,0 +1,21 @@
+[package]
+name = "pushloon"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+description = "Deterministic offline GitHub Actions trigger forecasting"
+repository = "https://github.com/fderuiter/pushloon"
+publish = false
+
+[dependencies]
+clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde-saphyr = { version = "3.2", default-features = false, features = ["deserialize"] }
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"
