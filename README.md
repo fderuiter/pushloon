@@ -1,91 +1,104 @@
 # PushLoon
 
-**Know before you push.** Preview which GitHub Actions workflows a change would trigger and see the rule behind each decision.
+**Know before you push.** Find out which GitHub Actions workflows your commits would trigger, skip, or leave uncertain. Run this on a feature branch with a local `main`.
 
-PushLoon reads local workflow files and one event scenario. It forecasts workflow trigger eligibility offline. The compiled CLI needs only those files and never executes Actions jobs or commands.
+```sh
+pushloon forecast --repo . --event pull_request --base main --head HEAD --action synchronize
+```
+
+PushLoon reads the workflows committed at `HEAD` and compares your changes since the common ancestor. A docs-only PR can skip the build even if `main` changed application code after you branched.
+
+```text
+Forecast for pull_request
+Workflows at df614d8be6f3
+PR merge base · available · f3bf41c58d90 → df614d8be6f3 · 1 changed path
+SKIP     "build.yml"
+         The changed file does not match ["src/**"].
+
+0 trigger · 1 skip · 0 unknown
+```
+
+Compare the same two commits as a proposed update to `main` and the build **triggers**. The direct comparison includes the change to `src/app` on `main`. [Reproduce both forecasts](examples/compare.sh) in a disposable repository with `cargo build --locked --release && ./examples/compare.sh`.
 
 ## Get started
 
-Install Rust with [rustup](https://rustup.rs/) and ensure a system linker is available. Build from a clone of this repository. The repo pins stable Rust 1.101.0. The first build may download the toolchain and dependencies.
+Install [rustup](https://rustup.rs/) and a system linker. This repo pins Rust 1.101.0. Git forecasts require a recent Git with `--no-lazy-fetch` support on a Unix-like system. The first build can download the toolchain and dependencies.
 
 ```sh
 git clone https://github.com/fderuiter/pushloon.git
 cd pushloon
-cargo run --locked -- forecast \
-  --workflows fixtures/forecast/workflows \
-  --scenario fixtures/forecast/scenarios/docs.json
+cargo install --locked --path .
+pushloon forecast --help
 ```
-
-```text
-Forecast for pull_request
-TRIGGER  "review.yaml"
-         Activity "opened" is a default pull request activity.
-SKIP     "verify.yml"
-         The changed file does not match ["src/**"].
-
-1 trigger · 1 skip · 0 unknown
-```
-
-For a reusable binary, run `cargo install --locked --path .` from the clone. Run `pushloon --help`, `pushloon --version`, or `pushloon forecast --help` to explore the CLI. Forecasts and diagnostics use plain text, including when `NO_COLOR` is set.
 
 ## Forecast your change
 
-Point `--workflows` at your workflow directory and write a scenario such as `pr.json`.
+```sh
+# Push one commit to main
+pushloon forecast --event push --before HEAD~1 --after HEAD --branch main
 
-```json
-{
-  "event": "pull_request",
-  "action": "opened",
-  "base": "main",
-  "head": "feature/checkout",
-  "files": ["docs/setup.md", "src/cart.rs"]
-}
+# PR against a local target branch, with machine-readable evidence
+pushloon forecast --repo . --event pull_request --base main --head HEAD --action opened --json
+
+# New branch with two newly pushed commits on a linear history
+pushloon forecast --event push --new-branch --first-pushed HEAD~1 --after HEAD --branch topic
+
+# Proposed tag pointing to HEAD
+pushloon forecast --event push --after HEAD --tag v1.2.0 --detailed
 ```
+
+Git discovery starts in the current directory or `--repo`. PushLoon runs offline and leaves the worktree, index and refs alone. Supply `--branch` when the event name differs from the local branch, or when using SHAs, remote-tracking refs or detached HEAD. For a PR this means the target branch.
+
+By default, workflow files come from `.github/workflows` at `--head` or `--after`. Pass `--workflows .github/workflows` to try uncommitted workflow edits. That directory is relative to the caller. The change list still comes from commits. [Git comparisons and limitations](docs/git.md)
+
+### Explicit scenarios
+
+No Git installation is necessary for supplied files. Try the [checked-in examples](fixtures/forecast).
 
 ```sh
-pushloon forecast --workflows .github/workflows --scenario pr.json --json
+pushloon forecast --workflows fixtures/forecast/workflows --scenario fixtures/forecast/scenarios/docs.json
 ```
 
-For a branch push, set `event` to `push` and supply `branch`. Use short branch names and repository-relative file paths with forward slashes. Paths can contain spaces or Unicode. Omit a fact or use `null` if it is unavailable. Use `"files": []` when the comparison found no changed files. The file list should represent the comparison you want to forecast. See the [scenario examples](fixtures/forecast).
+For your own JSON scenario, use short ref names and repository-relative paths.
 
-A forecast is `trigger` when the applicable rules match, `skip` when a rule definitively fails, and `unknown` when the available evidence is insufficient. A definitive mismatch takes precedence over an unknown rule. If a skipped workflow supplies a required check, the PR can be blocked while GitHub waits for the check. [GitHub's required-check guidance](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)
+```json
+{"event":"pull_request","action":"opened","base":"main","head":"feature/cart","files":["src/cart.rs"]}
+```
+
+For `push` use `branch` or `tag`. Omit a fact or use `null` when unavailable. An empty `files` array means a known empty comparison.
 
 ## Compatibility
 
-| Area | Supported in Milestone 1 | Outside this milestone |
-| --- | --- | --- |
-| Discovery | Immediate regular UTF-8 `.yml` and `.yaml` files in filename order | Directory recursion, file symlinks |
-| Events | Scalar, sequence and mapping `on`. Branch `push` and `pull_request` with default `opened`, `synchronize`, `reopened` activities | Tag push scenarios, custom `types`, other events |
-| Branches | Case-sensitive positive literals, against the pushed branch or PR base. A push config with tag filters alone excludes branch pushes. | Branch globs, escapes, negation and `branches-ignore` |
-| Paths | Case-sensitive positive literals and root-relative `directory/**`, including nested descendants. One matching changed file satisfies the list. | Other globs, escapes, ordered exclusions and `paths-ignore` |
-| Comparison | Supplied changed files, including known-empty and unavailable lists | Local Git comparison, GitHub diff limits and fallbacks |
-| Workflow behavior | Event, activity, branch and path eligibility | Job or step behavior, commit-message skips, GitHub-side settings, fork approvals and PR mergeability |
+| Area | Supported |
+| --- | --- |
+| Events | Branch and tag pushes, pull requests with default or explicit activities |
+| Filters | Branches, tags, paths, ignore lists, ordered exclusions and re-inclusions, wildcards and escapes |
+| Workflows | Immediate regular UTF-8 `.yml` and `.yaml` files, scalar, sequence or mapping `on` |
+| Comparison | Supplied files, endpoint and merge-base diffs, evidence for platform limits |
 
-Unsupported rules on a declared event yield `unknown` unless an independent mismatch settles the forecast. GitHub applies the empty-diff rule to path-filtered workflows, including those using `paths-ignore`. A workflow that omits the scenario's event skips. An unfiltered workflow can trigger with unavailable branch or file facts when the event and any applicable activity match. [GitHub workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax) · [GitHub event definitions](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)
-
-Inputs are single-document UTF-8 files up to 1 MiB each. Workflow parsing validates YAML and the supported trigger configuration. Filter lists use non-empty sequences of strings. YAML merge keys, duplicate keys and unsupported tags are rejected. Parsing limits bound YAML nesting and expansion. Job definitions and other workflow-level fields are outside forecast validation. The CLI expects stable input files for the duration of a run.
-
-See the [roadmap](ROADMAP.md) for local Git comparison, expanded trigger syntax, job analysis, required checks and historical replay.
+A known mismatch means `skip`. Matching all applicable rules means `trigger`. Otherwise the result is `unknown`. Missing history, unsupported rules or a large diff can leave a prediction uncertain. These forecasts cover trigger eligibility. Job conditions, server settings, approvals, commit-message skips and mergeability can affect actual runs. [Trigger compatibility](docs/compatibility.md) · [Roadmap](ROADMAP.md)
 
 ## JSON and exit codes
 
-`--json` prints one newline-terminated JSON object with `schema_version` currently set to `1`, the scenario `event`, and a filename-ordered `workflows` array. Each entry contains its `file`, `decision`, and ordered `checks`. A check includes a machine-readable `rule`, `status` (`match`, `mismatch`, or `unknown`), and `reason`. Its remaining fields capture evidence for that rule, such as the PR base, the configured patterns, or a matching file. Unavailable values are `null`. An empty workflow directory produces an empty array. Identical inputs produce byte-identical JSON.
+`--json` writes one newline-terminated object with `schema_version: 1`, `event` and filename-ordered `workflows`. Each entry has `file`, `decision` and ordered `checks` with `rule`, `status` (`match`, `mismatch` or `unknown`), `reason` and evidence. Unavailable values are `null`. Identical inputs produce byte-identical JSON. M2 adds `workflow_source`, [`comparison`](docs/git.md#evidence) and new rule and reason values. Consumers should tolerate additional fields and codes. Use `--detailed` for all checks in plain text.
 
-| Exit code | Meaning |
+| Exit | Meaning |
 | --- | --- |
-| `0` | Forecast completed, including skips and unknowns, or help/version displayed |
-| `1` | Operational I/O failure such as permission denied or stdout write failure |
-| `2` | Invalid arguments or inputs, including missing paths and malformed workflow or scenario files |
+| 0 | Forecast completed, including skips, unknowns and empty directories, or help/version displayed |
+| 1 | Operational failure such as permission denied or stdout write failure |
+| 2 | Invalid arguments or inputs, including missing or ambiguous revisions |
 
-Errors go to stderr. Inputs are loaded and validated before any forecast is written.
+Diagnostics go to stderr. Inputs are validated before writing a forecast.
 
 ## Develop
 
-Run the same checks as CI. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for the crate layout and testing approach.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for module boundaries, decisions and tests.
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo build --locked
 cargo test --locked --all-targets --all-features
+cargo test --locked --doc
+cargo build --locked --release
 ```

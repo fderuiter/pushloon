@@ -105,26 +105,26 @@ fn uses_both_filters_and_preserves_uncertainty_until_a_mismatch() {
 }
 
 #[test]
-fn unsupported_filters_never_approve_a_workflow() {
+fn expanded_filters_and_still_unsupported_rules() {
     let changed =
         r#"{"event":"pull_request","action":"opened","base":"main","files":["src/lib.rs"]}"#;
-    for filters in [
-        "branches: [main, 'release/*']",
-        "branches-ignore: [old]",
-        "paths: ['src/**', '!src/lib.rs']",
-        "paths: ['**/*.rs']",
-        "paths: ['src/*.rs']",
-        "paths: ['src/[ab].rs']",
-        "paths: ['src/app?.rs']",
-        "paths: ['src/app+.rs']",
-        r"paths: ['src/file\?.rs']",
-        "paths-ignore: ['docs/**']",
-        "types: [opened]",
-        "future-filter: true",
-        "paths: ['${{ github.ref }}']",
+    for (filters, expected) in [
+        ("branches: [main, 'release/*']", Decision::Trigger),
+        ("branches-ignore: [old]", Decision::Trigger),
+        ("paths: ['src/**', '!src/lib.rs']", Decision::Skip),
+        ("paths: ['**/*.rs']", Decision::Trigger),
+        ("paths: ['src/*.rs']", Decision::Trigger),
+        ("paths: ['src/[ab].rs']", Decision::Skip),
+        ("paths: ['src/app?.rs']", Decision::Skip),
+        ("paths: ['src/app+.rs']", Decision::Skip),
+        (r"paths: ['src/file\?.rs']", Decision::Skip),
+        ("paths-ignore: ['docs/**']", Decision::Trigger),
+        ("types: [opened]", Decision::Trigger),
+        ("future-filter: true", Decision::Unknown),
+        ("paths: ['${{ github.ref }}']", Decision::Unknown),
     ] {
         let workflow = format!("on:\n  pull_request:\n    {filters}");
-        assert_eq!(decision(&workflow, changed), Decision::Unknown, "{filters}");
+        assert_eq!(decision(&workflow, changed), expected, "{filters}");
     }
     assert_eq!(
         decision(

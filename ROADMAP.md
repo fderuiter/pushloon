@@ -19,11 +19,13 @@ cargo run -- forecast --workflows fixtures/forecast/workflows --scenario fixture
 
 **Done when** every [acceptance case](fixtures/forecast/expected.json) passes through the public CLI, repeated JSON output is byte-identical, and malformed input yields a useful diagnostic. Include tests for both workflow extensions, trigger shorthand, empty directories, missing facts and unsupported syntax. Document actual commands and limitations.
 
-## M2 · Forecast a real change
+## M2 · Forecast a real change (implemented)
 
 Read a local Git comparison with explicit refs. Distinguish pull request three-dot comparisons from ordinary existing-branch push two-dot comparisons. Document missing history, new branches, tag pushes and GitHub’s file and commit limits. Add ordered exclusions, re-inclusions, ignore lists and activity types.
 
 **Done when** a temporary Git repository demonstrates different forecasts for the same commits under push and pull request events. Explain any divergence from GitHub’s available diff.
+
+[Run the demonstration](examples/compare.sh) after a release build. A base-only source change triggers the push forecast and skips the docs-only PR. See [comparison evidence](docs/git.md) and [trigger coverage](docs/compatibility.md) for supported cases and uncertainty.
 
 ## M3 · Explain jobs and compare revisions
 

@@ -1,11 +1,14 @@
 use std::io::{self, Write};
 
+use crate::comparison::{Comparison, Source};
 use pushloon::{BranchSource, Check, Decision, Evidence, Forecast, Reason, Status};
 use serde::Serialize;
 
 #[derive(Serialize)]
 pub struct Report<'a> {
     pub schema_version: u32,
+    pub workflow_source: Source,
+    pub comparison: Comparison,
     pub event: &'a str,
     pub workflows: Vec<WorkflowReport<'a>>,
 }
@@ -23,8 +26,47 @@ impl Report<'_> {
         writeln!(writer)
     }
 
-    pub fn write_terminal(&self, mut writer: impl Write) -> io::Result<()> {
+    pub fn write_terminal(&self, mut writer: impl Write, detailed: bool) -> io::Result<()> {
         writeln!(writer, "Forecast for {}", self.event)?;
+        match &self.workflow_source {
+            Source::Directory => writeln!(writer, "Workflows from --workflows directory")?,
+            Source::Revision { commit } => writeln!(writer, "Workflows at {}", &commit[..12])?,
+        }
+        let c = &self.comparison;
+        let strategy = match c.strategy {
+            "merge_base" => "PR merge base",
+            "new_branch_parent" => "New branch parent",
+            "endpoints" => "Push endpoints",
+            "supplied" => "Supplied files",
+            _ => "Tag push",
+        };
+        write!(writer, "{strategy} · {}", c.state.replace('_', " "))?;
+        if let (Some(a), Some(b)) = (&c.diff_start, &c.head) {
+            write!(writer, " · {} → {}", &a[..12], &b[..12])?;
+        }
+        if let Some(n) = c.file_count {
+            write!(
+                writer,
+                " · {n} changed path{}",
+                if n == 1 { "" } else { "s" }
+            )?;
+        }
+        if let Some(n) = c.push_commits {
+            let source = if c.count_source == Some("reachable_difference") {
+                "local estimate"
+            } else {
+                "supplied"
+            };
+            write!(
+                writer,
+                " · {n} commit{} ({source})",
+                if n == 1 { "" } else { "s" }
+            )?;
+        }
+        writeln!(writer)?;
+        for note in &c.notes {
+            writeln!(writer, "  {note}")?;
+        }
         if self.workflows.is_empty() {
             return writeln!(writer, "No workflow files found.");
         }
@@ -39,6 +81,12 @@ impl Report<'_> {
             totals[index] += 1;
             writeln!(writer, "{label:7}  {:?}", workflow.file)?;
             let checks = &workflow.forecast.checks;
+            if detailed {
+                for check in checks {
+                    writeln!(writer, "         {:?} · {}", check.status, describe(check))?;
+                }
+                continue;
+            }
             let has_matching_filter = checks
                 .iter()
                 .any(|check| matches!(check.reason, Reason::BranchMatched | Reason::PathMatched));
@@ -66,13 +114,36 @@ fn describe(check: &Check<'_>) -> String {
             Reason::UnsupportedEvent => {
                 format!("Forecasting {event} is outside the supported scope.")
             }
+            Reason::BranchesOnly => "Workflow's push filters apply only to branches.".into(),
+            Reason::TagPathsBypassed => "Tag pushes bypass path filters.".into(),
             Reason::TagsOnly => "Workflow's push filters apply only to tags.".into(),
             _ => format!("Workflow subscribes to {event}."),
         },
-        Evidence::Activity { action } => match check.reason {
-            Reason::CustomActivities => {
-                "Custom pull request activity filters are unsupported.".into()
+        Evidence::Ref {
+            key,
+            value,
+            patterns,
+            ..
+        } => format!(
+            "Ref {:?} {} {key} {patterns:?}.",
+            value.unwrap_or("(unknown)"),
+            match check.status {
+                Status::Match => "passes",
+                Status::Mismatch => "fails",
+                Status::Unknown => "cannot be checked against",
             }
+        ),
+        Evidence::Activity { action, types } => match check.reason {
+            Reason::ActivityIncluded | Reason::ActivityExcluded => format!(
+                "Activity {:?} {} in {:?}.",
+                action.unwrap_or_default(),
+                if check.status == Status::Match {
+                    "is"
+                } else {
+                    "is not"
+                },
+                types.unwrap_or_default()
+            ),
             Reason::MissingActivity => "Pull request activity is unavailable.".into(),
             Reason::OutsideDefaultActivities => format!(
                 "Activity {:?} is outside the default pull request activities.",
@@ -89,6 +160,7 @@ fn describe(check: &Check<'_>) -> String {
             patterns,
         } => {
             let label = match source {
+                BranchSource::PushTag => "Pushed tag",
                 BranchSource::PushBranch => "Pushed branch",
                 BranchSource::PullRequestBase => "PR base branch",
             };
@@ -101,15 +173,27 @@ fn describe(check: &Check<'_>) -> String {
             }
         }
         Evidence::Path {
+            key,
             matched_file,
             matched_pattern,
             file_count,
             patterns,
             ..
         } => match (matched_file, matched_pattern, file_count) {
+            _ if check.reason == Reason::FileLimit => format!(
+                "More than {} paths; GitHub order unknown.",
+                pushloon::platform::FILE_LIMIT
+            ),
+            _ if check.reason == Reason::CommitLimit => "Large push bypasses path filters.".into(),
+            _ if check.reason == Reason::DiffTimeout => {
+                "GitHub diff timeout bypasses path filters.".into()
+            }
+            _ if check.reason == Reason::UncertainCount => "Push size fallback is unknown.".into(),
+            (Some(file), None, _) => format!("Changed file {file:?} is not ignored."),
             (Some(file), Some(pattern), _) => format!("Changed file {file:?} matches {pattern:?}."),
             (_, _, None) => "Changed file list is unavailable.".into(),
             (_, _, Some(0)) => "The comparison has no changed files.".into(),
+            _ if *key == "paths-ignore" => format!("All changed files ignored by {patterns:?}."),
             (_, _, Some(1)) => format!("The changed file does not match {patterns:?}."),
             (_, _, Some(count)) => {
                 format!("None of the {count} changed files match {patterns:?}.")

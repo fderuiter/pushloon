@@ -7,13 +7,13 @@ use std::{
 
 use pushloon::{Scenario, Workflow, parse_scenario, parse_workflow};
 
-const MAX_FILE_BYTES: u64 = 1024 * 1024;
+pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug)]
 pub struct InputError {
     pub exit_code: u8,
     context: &'static str,
-    path: PathBuf,
+    path: Option<PathBuf>,
     detail: String,
 }
 
@@ -22,7 +22,7 @@ impl InputError {
         Self {
             exit_code: 2,
             context,
-            path: path.to_owned(),
+            path: Some(path.to_owned()),
             detail: detail.to_string(),
         }
     }
@@ -41,11 +41,10 @@ impl InputError {
 
 impl fmt::Display for InputError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{} {:?}: {}",
-            self.context, self.path, self.detail
-        )
+        if let Some(path) = &self.path {
+            write!(formatter, "{} {:?}: ", self.context, path)?;
+        }
+        formatter.write_str(&self.detail)
     }
 }
 
@@ -112,4 +111,22 @@ fn read_text(path: &Path, label: &'static str) -> Result<String, InputError> {
         return Err(InputError::invalid(label, path, "input exceeds 1 MiB"));
     }
     String::from_utf8(bytes).map_err(|_| InputError::invalid(label, path, "expected UTF-8 text"))
+}
+
+pub type Workflows = Vec<(String, Workflow)>;
+
+pub fn invalid(message: impl fmt::Display) -> InputError {
+    InputError {
+        exit_code: 2,
+        context: "",
+        path: None,
+        detail: message.to_string(),
+    }
+}
+
+pub fn operational(message: impl fmt::Display) -> InputError {
+    InputError {
+        exit_code: 1,
+        ..invalid(message)
+    }
 }
