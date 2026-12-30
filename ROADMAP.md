@@ -1,10 +1,10 @@
 # PushLoon roadmap
 
-Each milestone ends with a demonstration another developer can reproduce. Only the example inputs and expectations are checked in so far.
+Each milestone ends with a demonstration another developer can reproduce.
 
 ## M1 · Forecast one event offline
 
-Build a small Rust CLI with one command.
+The first milestone provides a small Rust CLI with one command. See the [implemented compatibility and limits](README.md#compatibility).
 
 ```sh
 cargo run -- forecast --workflows fixtures/forecast/workflows --scenario fixtures/forecast/scenarios/docs.json
